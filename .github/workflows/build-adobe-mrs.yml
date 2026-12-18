@@ -1,0 +1,69 @@
+name: Build Adobe MRS
+
+on:
+  schedule:
+    - cron: '0 20 * * *' # 每天北京时间 04:00 自动检查并编译
+  workflow_dispatch:     # 支持手动点击立即运行
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download latest Mihomo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          API_JSON=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/MetaCubeX/mihomo/releases/latest)
+          URL=$(echo "$API_JSON" | jq -r '.assets[] | select(.name | test("^mihomo-linux-amd64-(compatible-)?v[0-9]+\\.[0-9]+\\.[0-9]+\\.gz$")) | .browser_download_url' | head -n 1)
+          if [ -z "$URL" ]; then
+            URL=$(echo "$API_JSON" | jq -r '.assets[] | select(.name | test("^mihomo-linux-amd64-v1-v[0-9]+\\.[0-9]+\\.[0-9]+\\.gz$")) | .browser_download_url' | head -n 1)
+          fi
+          if [ -z "$URL" ]; then
+            echo "Failed to find mihomo linux amd64 asset"
+            exit 1
+          fi
+          curl -fsSL "$URL" -o mihomo.gz
+          gunzip -f mihomo.gz
+          chmod +x mihomo
+          ./mihomo -v
+
+      - name: Fetch and compile Adobe pihole.txt to MRS
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/ignaciocastro/a-dove-is-dumb/main/pihole.txt -o raw.txt
+          # 清理换行符、注释、可能存在的前缀 IP 与空行，去重排序
+          sed -E \
+            -e 's/\r$//' \
+            -e 's/#.*$//' \
+            -e 's/^[[:space:]]*(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+//' \
+            -e 's/^[[:space:]]+//' \
+            -e 's/[[:space:]]+$//' \
+            raw.txt | grep -E '^[a-zA-Z0-9._-]+$' | sort -u > adobe.txt
+
+          COUNT=$(wc -l < adobe.txt)
+          echo "Parsed domains: $COUNT"
+          if [ "$COUNT" -lt 10 ]; then
+            echo "Domain count too low, aborting to keep existing adobe.mrs intact."
+            exit 1
+          fi
+
+          ./mihomo convert-ruleset domain text adobe.txt adobe.mrs
+          ls -lh adobe.txt adobe.mrs
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add adobe.mrs
+          if git diff --cached --quiet; then
+            echo "No changes to adobe.mrs"
+          else
+            git commit -m "chore: update adobe.mrs ($(date -u +'%Y-%m-%d'))"
+            git push
+          fi
